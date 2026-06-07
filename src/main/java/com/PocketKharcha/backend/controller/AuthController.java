@@ -2,10 +2,11 @@ package com.PocketKharcha.backend.controller;
 
 import com.PocketKharcha.backend.model.User;
 import com.PocketKharcha.backend.repository.UserRepository;
+import com.PocketKharcha.backend.service.ForgotPasswordService;
 import jakarta.validation.Valid;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.validation.BindingResult;
 import org.springframework.web.bind.annotation.*;
 import java.util.*;
@@ -15,6 +16,7 @@ import java.util.*;
 @CrossOrigin(origins = {
     "http://localhost:3000",
     "https://pocketkharcha.in",
+    "https://www.pocketkharcha.in",
     "https://pocket-kharcha-frontend.vercel.app"
 })
 public class AuthController {
@@ -22,13 +24,17 @@ public class AuthController {
     @Autowired
     private UserRepository userRepository;
 
-    private BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private ForgotPasswordService forgotPasswordService;
 
     // Track failed login attempts
     private Map<String, Integer> loginAttempts = new HashMap<>();
     private Map<String, Long> lockoutTime = new HashMap<>();
     private static final int MAX_ATTEMPTS = 5;
-    private static final long LOCKOUT_DURATION = 15 * 60 * 1000; // 15 minutes
+    private static final long LOCKOUT_DURATION = 15 * 60 * 1000;
 
     @PostMapping("/register")
     public ResponseEntity<Map<String, Object>> register(
@@ -36,7 +42,6 @@ public class AuthController {
             BindingResult bindingResult) {
         Map<String, Object> response = new HashMap<>();
 
-        // Validation errors
         if (bindingResult.hasErrors()) {
             response.put("success", false);
             response.put("message", bindingResult.getAllErrors()
@@ -44,18 +49,14 @@ public class AuthController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        // Check if email exists
         if (userRepository.existsByEmail(user.getEmail().toLowerCase().trim())) {
             response.put("success", false);
             response.put("message", "Email already registered!");
             return ResponseEntity.badRequest().body(response);
         }
 
-        // Clean input
         user.setEmail(user.getEmail().toLowerCase().trim());
         user.setName(user.getName().trim());
-
-        // Encrypt password
         user.setPassword(passwordEncoder.encode(user.getPassword()));
 
         User savedUser = userRepository.save(user);
@@ -108,7 +109,6 @@ public class AuthController {
         User user = userOpt.get();
 
         if (!passwordEncoder.matches(password, user.getPassword())) {
-            // Track failed attempts
             int attempts = loginAttempts.getOrDefault(email, 0) + 1;
             loginAttempts.put(email, attempts);
 
@@ -124,7 +124,6 @@ public class AuthController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        // Reset attempts on success
         loginAttempts.remove(email);
         lockoutTime.remove(email);
 
@@ -135,6 +134,7 @@ public class AuthController {
         return ResponseEntity.ok(response);
     }
 
+    // FORGOT PASSWORD — Step 1: Send OTP
     @PostMapping("/forgot-password")
     public ResponseEntity<Map<String, Object>> forgotPassword(
             @RequestBody Map<String, String> body) {
@@ -147,15 +147,36 @@ public class AuthController {
             return ResponseEntity.badRequest().body(response);
         }
 
-        Optional<User> userOpt = userRepository.findByEmail(email.toLowerCase().trim());
-        if (userOpt.isEmpty()) {
+        try {
+            forgotPasswordService.generateAndSendOtp(email.toLowerCase().trim());
+            response.put("success", true);
+            response.put("message", "OTP sent to your email!");
+            return ResponseEntity.ok(response);
+        } catch (RuntimeException e) {
             response.put("success", false);
-            response.put("message", "Email not found!");
+            response.put("message", e.getMessage());
             return ResponseEntity.badRequest().body(response);
         }
+    }
 
-        response.put("success", true);
-        response.put("message", "OTP sent to your email!");
-        return ResponseEntity.ok(response);
+    // RESET PASSWORD — Step 2: Verify OTP + set new password
+    @PostMapping("/reset-password")
+    public ResponseEntity<Map<String, Object>> resetPassword(
+            @RequestBody Map<String, String> body) {
+        Map<String, Object> response = new HashMap<>();
+        try {
+            forgotPasswordService.resetPassword(
+                body.get("email"),
+                body.get("otp"),
+                body.get("newPassword")
+            );
+            response.put("success", true);
+            response.put("message", "Password updated successfully! Please login.");
+            return ResponseEntity.ok(response);
+        } catch (RuntimeException e) {
+            response.put("success", false);
+            response.put("message", e.getMessage());
+            return ResponseEntity.badRequest().body(response);
+        }
     }
 }
